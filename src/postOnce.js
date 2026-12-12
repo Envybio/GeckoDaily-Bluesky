@@ -179,3 +179,96 @@ export async function postBatch({ count, intervalSec = 5, dry = false, saveEvery
   logger.info(`Batch run complete: ${postedCount} posted, ${failedCount} failed/skipped out of ${count}.`);
   return { postedCount, failedCount };
 }
+
+/**
+ * Posts on a fixed, evenly spaced schedule: `perDay` posts per UTC day, one
+ * at every slot boundary (86400 / perDay seconds apart; 150/day = 576s).
+ *
+ * Why slots instead of "sleep N seconds after each post":
+ *  - No drift: post time + API latency never pushes later slots back.
+ *  - Restart-safe: a new workflow run recomputes the next slot from the
+ *    wall clock, so the spacing stays even across run hand-offs.
+ *  - Hard daily cap: slot numbers are recorded per UTC date in state, so
+ *    the bot can never exceed `perDay` even if several runs overlap/retry.
+ *  - No bursts: slots that were missed (e.g. runner was queued) are skipped,
+ *    never "caught up" with a rapid-fire batch.
+ *
+ * Exits cleanly once `maxRunMs` has elapsed so the workflow can commit state
+ * before GitHub's job time limit; the next scheduled run continues the grid.
+ */
+export async function postScheduled({ perDay = 150, maxRunMs = Infinity, dry = false } = {}) {
+  if (!Number.isInteger(perDay) || perDay <= 0) {
+    throw new Error("postScheduled requires a positive integer perDay");
+  }
+  const DAY_MS = 86_400_000;
+  const slotMs = DAY_MS / perDay;
+  const startedAt = Date.now();
+  const deadline = startedAt + maxRunMs;
+
+  const state = await loadState();
+  const pools = await buildAllPools();
+  const totalItems = Object.values(pools).reduce((n, p) => n + p.length, 0);
+  if (totalItems === 0) {
+    logger.error("No content available from any species API — aborting.");
+    return { postedCount: 0, failedCount: 0 };
+  }
+  logger.info(
+    `Scheduled run: ${perDay}/day, one post every ${(slotMs / 1000).toFixed(1)}s, pool of ${totalItems} items.`
+  );
+
+  let postedCount = 0;
+  let failedCount = 0;
+
+  while (true) {
+    const now = Date.now();
+    const dayStart = Math.floor(now / DAY_MS) * DAY_MS;
+    const dayKey = new Date(dayStart).toISOString().slice(0, 10);
+
+    // Per-day record of slot numbers already used (survives restarts).
+    if (!state.schedule || state.schedule.day !== dayKey) {
+      state.schedule = { day: dayKey, slots: [] };
+    }
+    const used = new Set(state.schedule.slots);
+
+    // Next slot boundary at or after "now" that hasn't been used today.
+    let slot = Math.ceil((now - dayStart) / slotMs - 1e-9);
+    while (used.has(slot)) slot++;
+
+    if (slot >= perDay) {
+      // Today's grid is finished — sleep until the first slot of tomorrow.
+      const wakeAt = dayStart + DAY_MS;
+      if (wakeAt >= deadline) break;
+      logger.info(`Daily quota of ${perDay} reached for ${dayKey}. Waiting for next UTC day.`);
+      await sleep(wakeAt - now);
+      continue;
+    }
+
+    const slotTime = dayStart + Math.round(slot * slotMs);
+    if (slotTime >= deadline) break; // let the next run own this slot
+
+    const waitMs = slotTime - Date.now();
+    if (waitMs > 0) await sleep(waitMs);
+
+    // Claim the slot BEFORE posting so a crash can't double-post it.
+    state.schedule.slots.push(slot);
+    logger.info(`--- slot ${slot + 1}/${perDay} for ${dayKey} ---`);
+    try {
+      const result = await postOneFromPools(pools, state, { dry });
+      if (result.posted) postedCount++;
+      else {
+        failedCount++;
+        logger.warn(`Slot ${slot + 1} did not post: ${result.reason}`);
+      }
+    } catch (err) {
+      failedCount++;
+      logger.error(`Slot ${slot + 1} threw an error, continuing:`, err.message);
+    }
+    // Save after every post: at ~10 min spacing it's cheap, and the workflow
+    // commits this file even if the job is cancelled.
+    await saveState(state);
+  }
+
+  await saveState(state);
+  logger.info(`Scheduled run finished: ${postedCount} posted, ${failedCount} failed/skipped.`);
+  return { postedCount, failedCount };
+}

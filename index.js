@@ -1,16 +1,17 @@
-import { postOnce, postBatch } from "./src/postOnce.js";
+import { postOnce, postBatch, postScheduled } from "./src/postOnce.js";
 import { engageOnce } from "./src/engagement.js";
 import { startScheduler } from "./src/scheduler.js";
 import { deleteAllPosts } from "./src/deleteAllPosts.js";
 import { likeExistingPosts } from "./src/likeExisting.js";
 import { logger } from "./src/logger.js";
 
-// Hardcoded here on purpose (per request) instead of an env var/secret —
-// this is the ONE place that controls the daily volume for `--daily`.
-// Change these two numbers directly if you ever want a different pace;
-// no GitHub secret needed.
-const DAILY_POST_COUNT = 1000000000000000000;
-const DAILY_INTERVAL_SEC = 7; // gap between posts within the batch
+// Daily volume. Posts are spread EVENLY over each UTC day (86400 / 150 = one
+// every 576 seconds) and the cap is enforced via data/state.json, so the bot
+// can never exceed this number per day.
+const DAILY_POST_COUNT = 150;
+// Stop each run a little before GitHub's 6h job limit so state is committed
+// cleanly; the next run continues on the same time grid.
+const MAX_RUN_MS = 5.75 * 60 * 60 * 1000;
 
 const args = process.argv.slice(2);
 const dry = args.includes("--dry");
@@ -37,7 +38,7 @@ Usage:
   node index.js --once --dry                  Compose + validate a post but don't publish it
   node index.js --once --dry --loop=10        Preview 10 posts back-to-back, no Bluesky needed
   node index.js --once --loop=50               Post 50 items, fetching the content pool ONCE (efficient batch mode)
-  node index.js --daily                        Post ${DAILY_POST_COUNT} items today (hardcoded count/interval, see top of index.js)
+  node index.js --daily                        Post ${DAILY_POST_COUNT}/day on an even time grid (see top of index.js)
   node index.js --daily --dry                   Preview what a full daily batch would post, no Bluesky needed
   node index.js --purge-all-posts --dry         Preview EVERY post currently on the account (no deletes)
   node index.js --purge-all-posts --yes-delete-everything
@@ -81,16 +82,12 @@ async function main() {
   }
 
   if (args.includes("--daily")) {
-    const { postedCount, failedCount } = await postBatch({
-      count: DAILY_POST_COUNT,
-      intervalSec: DAILY_INTERVAL_SEC,
+    const { postedCount, failedCount } = await postScheduled({
+      perDay: DAILY_POST_COUNT,
+      maxRunMs: MAX_RUN_MS,
       dry,
     });
-    if (postedCount === 0 && !dry) {
-      logger.error("Daily batch posted nothing.");
-      process.exitCode = 1;
-    }
-    logger.info(`Daily batch done: ${postedCount} posted, ${failedCount} failed/skipped.`);
+    logger.info(`Daily run done: ${postedCount} posted, ${failedCount} failed/skipped.`);
     return;
   }
 

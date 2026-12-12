@@ -13,6 +13,7 @@ const DEFAULT_STATE = {
   typeCursor: 0, // round-robin pointer into content types
   likedUris: [], // uris already liked by the engagement module
   lastRunAt: null,
+  schedule: null, // { day: "YYYY-MM-DD" (UTC), slots: [used slot numbers] }
 };
 
 const MAX_POSTED_IDS = 500;

@@ -10,10 +10,13 @@ on:
       max_likes:
         description: 'Max new likes this run (Bluesky rate-limits writes, so keep it sensible).'
         required: false
-        default: '1000'
+        default: '500'
   # Remove this block if you only want to run it by hand.
   schedule:
     - cron: "23 */6 * * *"
+
+permissions:
+  contents: read
 
 # Separate group from the posting workflow so neither blocks the other.
 concurrency:

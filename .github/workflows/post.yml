@@ -1,40 +1,42 @@
-
-sadas
-
 name: GeckoDaily Bluesky bot
 
+# Posts 150 times per UTC day, evenly spaced (one every 576 seconds).
+#
+# How it works: each run stays alive for ~5h45m and posts at fixed slot times
+# (see postScheduled in src/postOnce.js). A new run is queued every 5 minutes;
+# because of the concurrency group only ONE run is active at a time and the
+# next one starts the moment the previous finishes, so spacing stays even
+# across hand-offs. The daily cap lives in data/state.json, so overlapping or
+# restarted runs can never exceed 150/day.
 on:
-  # Start automatically every 5 minutes.
-  # The concurrency lock prevents a second bot from starting
-  # while the previous one is still running.
   schedule:
     - cron: "*/5 * * * *"
-
   workflow_dispatch: {}
 
 concurrency:
   group: geckodaily-post
   cancel-in-progress: false
 
+permissions:
+  contents: write # needed to commit data/state.json
+
 jobs:
   post:
     runs-on: ubuntu-latest
-
-    # Let one bot session run for up to 6 hours.
-    timeout-minutes: 360
-
+    # The bot exits itself after ~5h45m; this is just the safety net.
+    timeout-minutes: 355
     environment: geckodaily
-asd
+
     steps:
       - uses: actions/checkout@v4
-sad
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-asd
+
       - name: Install dependencies
-        run: npm install
-asd
+        run: npm install --no-audit --no-fund
+
       - name: Run GeckoDaily Bluesky bot
         env:
           BLUESKY_IDENTIFIER: ${{ secrets.BLUESKY_IDENTIFIER }}
@@ -42,15 +44,21 @@ asd
           SITE_BASE_URL: https://geckodaily.cc.cd
           SITE_FEED_KEY: ${{ secrets.SITE_FEED_KEY }}
         run: node index.js --daily
-asda
+
       - name: Commit updated state
         if: always()
         run: |
           git config user.name "geckodaily-bot"
           git config user.email "actions@users.noreply.github.com"
-
           git add data/state.json
-
-          git diff --cached --quiet || git commit -m "chore: update bot state [skip ci]"
-
-          git push
+          if git diff --cached --quiet; then
+            echo "No state changes."
+            exit 0
+          fi
+          git commit -m "chore: update bot state [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push && exit 0
+            echo "Push failed (attempt $i), retrying..."
+            sleep 5
+          done
+          exit 1
