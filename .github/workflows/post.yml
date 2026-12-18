@@ -12,26 +12,26 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
-
+da
 concurrency:
   group: geckodaily-post
   cancel-in-progress: false
 
 permissions:
   contents: write # needed to commit data/state.json
-
+da
 jobs:
   post:
     runs-on: ubuntu-latest
     # The bot exits itself after ~5h45m; this is just the safety net.
     timeout-minutes: 355
     environment: geckodaily
-
+a
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
-        with:
+        with: a
           node-version: "20"
 
       - name: Install dependencies
